@@ -11,7 +11,8 @@ import vm from 'node:vm';
 
 const here = dirname(fileURLToPath(import.meta.url));
 vm.runInThisContext(readFileSync(join(here, '..', 'generators.js'), 'utf8'), { filename: 'generators.js' });
-const { GROUPS, internals } = globalThis.SecretGen;
+const { SecretGen } = globalThis;
+const { CATEGORIES, internals } = SecretGen;
 
 let failures = 0;
 let checks = 0;
@@ -47,12 +48,17 @@ function run(cmd, args, input) {
   return { ...r, stdout: (r.stdout || '').replace(/\r/g, ''), stderr: (r.stderr || '').replace(/\r/g, '') };
 }
 
-const items = GROUPS.flatMap((g) => g.items);
+const items = SecretGen.allItems();
 const ids = new Set();
+for (const c of CATEGORIES) {
+  ok(c.name && c.need && c.rows.length > 0, c.id, 'kategori adı / ihtiyaç açıklaması eksik');
+}
 for (const it of items) {
   ok(!ids.has(it.id), it.id, 'kimlik tekrar ediyor');
   ids.add(it.id);
-  ok(it.title.length > 15 && it.detail.length > 5, it.id, 'başlık/açıklama çok kısa');
+  ok(it.title.length > 15, it.id, 'popup başlığı çok kısa');
+  ok(it.short && it.short.length <= 22, it.id, `buton adı boş veya uzun: ${it.short}`);
+  ok(typeof it.re === 'string' && it.re.length > 3, it.id, 'regex eksik');
 }
 
 const now = Date.now();
@@ -67,16 +73,17 @@ for (const it of items) {
     const raw = i === 0 ? await first : await it.gen();
     const { parts, copy } = normalize(raw);
     ok(copy && copy.length > 0, it.id, 'boş çıktı');
-    ok(!/undefined|NaN|\[object/.test(copy), it.id, `şüpheli çıktı: ${copy.slice(0, 80)}`);
+    // ("NaN" aranmaz: rastgele Base64 içinde tesadüfen geçebilir; biçimi zaten regex doğruluyor.)
+    ok(!/undefined|\[object /.test(copy), it.id, `şüpheli çıktı: ${copy.slice(0, 80)}`);
     for (const p of parts) ok(typeof p.value === 'string' && p.value.length > 0, it.id, 'boş parça');
     seen.add(copy);
+
+    // Butonda gösterilen regex, panoya giden metnin TAMAMIYLA eşleşmeli.
+    ok(new RegExp(`^(?:${it.re})$`).test(copy), it.id, `regex uyuşmadı: /${it.re}/ ← ${JSON.stringify(copy.slice(0, 120))}`);
 
     const e = it.expect;
     if (!e || parts.length !== 1) continue;
     const v = parts[0].value;
-    if (e.length !== undefined) ok(Array.from(v).length === e.length, it.id, `uzunluk ${v.length} ≠ ${e.length}`);
-    if (e.pattern) ok(e.pattern.test(v), it.id, `biçim uyumsuz: ${v}`);
-    if (e.charset) ok(Array.from(v).every((c) => e.charset.has(c)), it.id, `havuz dışı karakter: ${v}`);
     if (e.requiredSets) {
       for (const set of e.requiredSets) {
         ok(Array.from(v).some((c) => set.includes(c)), it.id, `zorunlu küme eksik (${set.slice(0, 10)}…): ${v}`);

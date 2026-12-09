@@ -2,7 +2,15 @@
 
 Yazılım geliştirmede kullanılan şifre, token, anahtar ve kimlik türlerini **tek tıkla** üreten statik web sayfası.
 
-- Sayfada yalnızca butonlar var. Her butonun adı ne ürettiğini açıkça söylüyor.
+**Canlı:** https://bareng500.github.io/dev-secret-generator/
+
+- 180 buton, ihtiyaca göre 9 kategoride. Soldaki sütun her kategorinin ne için kullanıldığını söyler
+  (ör. *Şifreler — insanların gireceği hesap şifreleri*, *Kimlikler — kayıt / URL ID'si, gizli değildir*).
+- Şifrelerde satır = karakter türü, buton = uzunluk; rastgele değerlerde satır = format (Hex, Base64…), buton = bit sayısı.
+- Her buton: kısa ad + örnek çıktı + çıktının tamamını tarif eden regex. Testler her regex'in gerçek çıktıyla eşleştiğini doğrular.
+- Geniş ekranda tüm butonlar **tek ekrana sığar, kaydırma yok**: yazı boyutu pencere yüksekliğine göre otomatik ayarlanır.
+  Dar ekranda (telefon) sayfa tek sütuna geçer ve kaydırılır.
+- Fare bir butonun üzerine gelince buton genişler, aynı satırdaki diğerleri daralarak yer açar; butonlar hiçbir durumda üst üste binmez.
 - Butona tıklayınca popup açılıyor, üretilen değer gösteriliyor ve **otomatik olarak panoya kopyalanıyor**.
 - Popup'ta: **Yeniden üret**, **Tümünü kopyala**, çok parçalı çıktılarda (anahtar çiftleri vb.) her parça için ayrı **Kopyala** butonu.
   Kapatmak için **Kapat**, `Esc` veya arka plana tıklama yeterli; kapanınca değer sayfadan silinir.

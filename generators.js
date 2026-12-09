@@ -464,16 +464,16 @@
   function k8sSecret() {
     const raw = randomString(BASE62, 32);
     const b64 = toBase64(enc.encode(raw));
+    const manifest =
+      'apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-secret\ntype: Opaque\n' +
+      `data:\n  password: ${b64}`;
     return {
       parts: [
-        {
-          label: 'Secret manifesti (YAML)',
-          value:
-            'apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-secret\ntype: Opaque\n' +
-            `data:\n  password: ${b64}`,
-        },
+        { label: 'Secret manifesti (YAML)', value: manifest },
         { label: 'Ham (decode edilmiş) değer', value: raw },
       ],
+      // Ham değer manifeste yorum olarak bile yazılmasın: panoya yalnızca manifest gider.
+      copy: manifest,
     };
   }
 
@@ -497,631 +497,346 @@
   /* ------------------------------------------------------------------ */
   /* Katalog                                                             */
   /* ------------------------------------------------------------------ */
+  /*
+   * Her öğe:
+   *   id     benzersiz kimlik
+   *   short  butonda görünen kısa ad
+   *   title  popup başlığı ve erişilebilir ad (uzun açıklama)
+   *   re     çıktının TAMAMINI tarif eden regex kaynağı (butonda gösterilir, testlerde doğrulanır)
+   *   gen    string | {parts, copy?} | Promise<...> döndürür
+   *   ex     (yalnızca async üreticiler) butonda gösterilecek sabit örnek
+   *   expect (isteğe bağlı) ek test bilgisi
+   */
 
-  const bitsOf = (poolSize, length) => Math.floor(Math.log2(poolSize) * length);
   const base64Length = (bytes) => 4 * Math.ceil(bytes / 3);
   const base64UrlLength = (bytes) => Math.ceil((bytes * 8) / 6);
   const base32Length = (bytes) => Math.ceil((bytes * 8) / 5);
+  const base64Re = (bytes) => {
+    const unpadded = Math.ceil((bytes * 4) / 3);
+    return `[A-Za-z0-9+/]{${unpadded}}${'='.repeat(base64Length(bytes) - unpadded)}`;
+  };
 
-  const GROUPS = [];
+  const item = (id, short, title, re, gen, extra = {}) => ({ id, short, title, re, gen, ...extra });
 
-  /**
-   * @param {string} id      benzersiz kimlik (testlerde kullanılır)
-   * @param {string} title   buton başlığı
-   * @param {string} detail  buton alt satırı
-   * @param {Function} gen   string | {parts, copy?} | Promise<...> döndürür
-   * @param {object} [expect] testler için beklenen biçim
-   */
-  const item = (id, title, detail, gen, expect) => ({ id, title, detail, gen, expect });
-
-  function addGroup(family, items) {
-    GROUPS.push({ family, items });
-  }
+  const CATEGORIES = [];
+  const category = (id, name, need, rows) => CATEGORIES.push({ id, name, need, rows });
 
   /* --- Şifreler: her uzunluk × her karmaşıklık ayrı buton -------------- */
 
-  const PASSWORD_GROUPS = [
+  const PASSWORD_ROWS = [
     {
       key: 'pin',
+      label: 'Sadece rakam',
       sets: [DIGITS],
+      cls: '[0-9]',
       lengths: [4, 6, 8, 10, 12, 16],
+      short: (n) => `${n} hane`,
       title: (n) => `${n} haneli sayısal şifre / PIN kodu — sadece rakam`,
-      pool: 'Karakterler: 0-9',
     },
     {
       key: 'lower',
+      label: 'Küçük harf',
       sets: [LOWER],
+      cls: '[a-z]',
       lengths: [8, 12, 16, 20, 24, 32],
       title: (n) => `${n} karakterlik şifre — sadece küçük harf (düşük karmaşıklık)`,
-      pool: 'Karakterler: a-z',
     },
     {
       key: 'mixed',
+      label: 'Büyük + küçük',
       sets: [LOWER, UPPER],
+      cls: '[A-Za-z]',
       lengths: [8, 12, 16, 20, 24, 32],
       title: (n) => `${n} karakterlik şifre — büyük ve küçük harf karışık`,
-      pool: 'Karakterler: a-z A-Z',
     },
     {
       key: 'alnum',
+      label: 'Harf + rakam',
       sets: [LOWER, UPPER, DIGITS],
+      cls: '[A-Za-z0-9]',
       lengths: [8, 12, 16, 20, 24, 32, 40, 48, 64],
       title: (n) => `${n} karakterlik alfanumerik şifre — büyük/küçük harf + rakam (orta karmaşıklık)`,
-      pool: 'Karakterler: a-z A-Z 0-9',
     },
     {
       key: 'strong',
+      label: '+ temel sembol',
       sets: [LOWER, UPPER, DIGITS, SYM_BASIC],
+      cls: '[A-Za-z0-9!@#$%^&*=+_-]',
       lengths: [8, 10, 12, 14, 16, 20, 24, 32, 40, 48, 64, 128],
       title: (n) => `${n} karakterlik güçlü şifre — büyük/küçük harf + rakam + temel semboller (yüksek karmaşıklık)`,
-      pool: `Karakterler: a-z A-Z 0-9 ${SYM_BASIC}`,
     },
     {
       key: 'max',
+      label: '+ tüm semboller',
       sets: [LOWER, UPPER, DIGITS, SYM_ALL],
+      cls: '[!-~]',
       lengths: [8, 12, 16, 20, 24, 32, 48, 64, 128],
       title: (n) => `${n} karakterlik şifre — tüm özel karakterler dahil (maksimum karmaşıklık)`,
-      pool: `Karakterler: a-z A-Z 0-9 ${SYM_ALL}`,
     },
     {
       key: 'clear',
+      label: 'Okunaklı',
       sets: [LOWER_CLEAR, UPPER_CLEAR, DIGITS_CLEAR],
+      cls: '[a-km-zA-HJ-NP-Z2-9]',
       lengths: [8, 10, 12, 16, 20, 24, 32],
       title: (n) => `${n} karakterlik okunaklı şifre — birbirine benzeyen 0 O 1 l I karakterleri hariç`,
-      pool: 'Karakterler: a-z A-Z 2-9 (l, I, O, 0, 1 yok)',
     },
     {
       key: 'url',
+      label: 'URL / DB güvenli',
       sets: [LOWER, UPPER, DIGITS, URL_UNRESERVED_SYM],
+      cls: '[A-Za-z0-9._~-]',
       lengths: [16, 20, 24, 32, 40, 48, 64],
       title: (n) => `${n} karakterlik veritabanı / connection string şifresi — URL'de escape gerektirmeyen karakterler`,
-      pool: 'Karakterler: a-z A-Z 0-9 - . _ ~',
     },
   ];
 
-  for (const pg of PASSWORD_GROUPS) {
-    const poolSize = new Set(pg.sets.join('')).size;
-    const charset = new Set(pg.sets.join(''));
-    addGroup(
-      'password',
-      pg.lengths.map((n) =>
+  category(
+    'password',
+    'Şifreler',
+    'İnsanların gireceği hesap şifreleri: kullanıcı, admin paneli, veritabanı kullanıcısı. Satır = karakter türü, buton = uzunluk.',
+    PASSWORD_ROWS.map((row) => ({
+      label: row.label,
+      items: row.lengths.map((n) =>
         item(
-          `pw-${pg.key}-${n}`,
-          pg.title(n),
-          `${pg.pool} · havuz: ${poolSize} · ≈${bitsOf(poolSize, n)} bit entropi` +
-            (pg.sets.length > 1 ? ' · her karakter türünden en az 1 tane' : ''),
-          () => password(n, pg.sets),
-          { length: n, charset, requiredSets: pg.sets }
+          `pw-${row.key}-${n}`,
+          row.short ? row.short(n) : `${n} karakter`,
+          row.title(n),
+          `${row.cls}{${n}}`,
+          () => password(n, row.sets),
+          { expect: { requiredSets: row.sets } }
         )
-      )
-    );
-  }
+      ),
+    }))
+  );
 
   /* --- Bit uzunluğuna göre rastgele değerler --------------------------- */
 
-  addGroup(
-    'encoding',
-    [32, 64, 96, 128, 160, 192, 224, 256, 384, 512, 1024, 2048, 4096].map((bits) =>
-      item(
-        `hex-${bits}`,
-        `${bits} bit rastgele değer — Hex (onaltılık) formatında`,
-        `${bits / 8} bayt · ${bits / 4} karakter · 0-9 a-f (küçük harf)`,
-        () => toHex(randomBytes(bits / 8)),
-        { length: bits / 4, pattern: /^[0-9a-f]+$/, bytes: bits / 8, decode: 'hex' }
-      )
-    )
-  );
+  const bitRow = (label, bitsList, key, title, re, gen, expect) => ({
+    label,
+    items: bitsList.map((bits) =>
+      item(`${key}-${bits}`, `${bits} bit`, title(bits), re(bits / 8, bits), () => gen(bits / 8, bits), expect && expect(bits / 8))
+    ),
+  });
 
-  addGroup(
-    'encoding',
-    [128, 256, 512].map((bits) =>
-      item(
-        `hexu-${bits}`,
-        `${bits} bit rastgele değer — BÜYÜK HARF Hex formatında`,
-        `${bits / 8} bayt · ${bits / 4} karakter · 0-9 A-F (büyük harf)`,
-        () => toHex(randomBytes(bits / 8)).toUpperCase(),
-        { length: bits / 4, pattern: /^[0-9A-F]+$/ }
-      )
-    )
-  );
-
-  addGroup(
-    'encoding',
-    [64, 128, 192, 256, 384, 512, 1024, 2048].map((bits) =>
-      item(
-        `b64-${bits}`,
-        `${bits} bit rastgele değer — standart Base64 formatında (padding'li)`,
-        `${bits / 8} bayt · ${base64Length(bits / 8)} karakter · A-Z a-z 0-9 + / =`,
-        () => toBase64(randomBytes(bits / 8)),
-        { length: base64Length(bits / 8), pattern: /^[A-Za-z0-9+/]+=*$/, bytes: bits / 8, decode: 'base64' }
-      )
-    )
-  );
-
-  addGroup(
-    'encoding',
-    [64, 128, 192, 256, 384, 512, 1024].map((bits) =>
-      item(
-        `b64url-${bits}`,
-        `${bits} bit rastgele değer — URL-safe Base64URL formatında (padding'siz)`,
-        `${bits / 8} bayt · ${base64UrlLength(bits / 8)} karakter · A-Z a-z 0-9 - _ · URL ve JWT için güvenli`,
-        () => toBase64Url(randomBytes(bits / 8)),
-        { length: base64UrlLength(bits / 8), pattern: /^[A-Za-z0-9_-]+$/, bytes: bits / 8, decode: 'base64url' }
-      )
-    )
-  );
-
-  addGroup(
-    'encoding',
-    [80, 128, 160, 256].map((bits) =>
-      item(
-        `b32-${bits}`,
-        `${bits} bit rastgele değer — Base32 formatında (RFC 4648, padding'siz)`,
-        `${bits / 8} bayt · ${base32Length(bits / 8)} karakter · A-Z 2-7 · büyük/küçük harf duyarsız`,
-        () => toBase32(randomBytes(bits / 8)),
-        { length: base32Length(bits / 8), pattern: /^[A-Z2-7]+$/ }
-      )
-    )
-  );
-
-  addGroup(
-    'encoding',
-    [64, 128, 192, 256, 384, 512].map((bits) => {
-      const len = Math.ceil(bits / Math.log2(62));
-      return item(
-        `b62-${bits}`,
-        `${bits} bit entropili rastgele token — Base62 (sadece harf ve rakam)`,
-        `${len} karakter · A-Z a-z 0-9 · özel karakter yok, her yere sorunsuz yapıştırılır`,
-        () => randomString(BASE62, len),
-        { length: len, pattern: /^[A-Za-z0-9]+$/ }
-      );
-    })
+  category(
+    'random',
+    'Rastgele değer (bit)',
+    'Belirli bit uzunluğunda anahtar / secret istendiğinde. Satır = hedef sistemin beklediği format, buton = bit sayısı.',
+    [
+      bitRow(
+        'Hex',
+        [32, 64, 96, 128, 160, 192, 224, 256, 384, 512, 1024, 2048, 4096],
+        'hex',
+        (bits) => `${bits} bit rastgele değer — Hex (onaltılık), küçük harf`,
+        (bytes) => `[0-9a-f]{${bytes * 2}}`,
+        (bytes) => toHex(randomBytes(bytes)),
+        (bytes) => ({ expect: { bytes, decode: 'hex' } })
+      ),
+      bitRow(
+        'HEX (büyük)',
+        [128, 256, 512],
+        'hexu',
+        (bits) => `${bits} bit rastgele değer — BÜYÜK HARF Hex`,
+        (bytes) => `[0-9A-F]{${bytes * 2}}`,
+        (bytes) => toHex(randomBytes(bytes)).toUpperCase()
+      ),
+      bitRow(
+        'Base64',
+        [64, 128, 192, 256, 384, 512, 1024, 2048],
+        'b64',
+        (bits) => `${bits} bit rastgele değer — standart Base64 (padding'li)`,
+        (bytes) => base64Re(bytes),
+        (bytes) => toBase64(randomBytes(bytes)),
+        (bytes) => ({ expect: { bytes, decode: 'base64' } })
+      ),
+      bitRow(
+        'Base64URL',
+        [64, 128, 192, 256, 384, 512, 1024],
+        'b64url',
+        (bits) => `${bits} bit rastgele değer — URL-safe Base64URL (padding'siz)`,
+        (bytes) => `[A-Za-z0-9_-]{${base64UrlLength(bytes)}}`,
+        (bytes) => toBase64Url(randomBytes(bytes)),
+        (bytes) => ({ expect: { bytes, decode: 'base64url' } })
+      ),
+      bitRow(
+        'Base32',
+        [80, 128, 160, 256],
+        'b32',
+        (bits) => `${bits} bit rastgele değer — Base32 (RFC 4648, padding'siz)`,
+        (bytes) => `[A-Z2-7]{${base32Length(bytes)}}`,
+        (bytes) => toBase32(randomBytes(bytes))
+      ),
+      bitRow(
+        'Base62',
+        [64, 128, 192, 256, 384, 512],
+        'b62',
+        (bits) => `${bits} bit entropili rastgele token — Base62 (sadece harf ve rakam)`,
+        (_, bits) => `[A-Za-z0-9]{${Math.ceil(bits / Math.log2(62))}}`,
+        (_, bits) => randomString(BASE62, Math.ceil(bits / Math.log2(62)))
+      ),
+    ]
   );
 
   /* --- Benzersiz kimlikler (ID) ---------------------------------------- */
 
-  const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+  const UUID4 = '[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}';
 
-  addGroup('id', [
-    item(
-      'uuid-v4',
-      'UUID v4 — rastgele evrensel benzersiz kimlik (RFC 9562, küçük harf)',
-      '36 karakter · 122 bit rastgelelik · veritabanı birincil anahtarı, korelasyon ID vb.',
-      uuidV4,
-      { pattern: UUID_RE }
-    ),
-    item(
-      'uuid-v4-upper',
-      'UUID v4 — BÜYÜK HARF formatında',
-      '36 karakter · SQL Server uniqueidentifier ve büyük harf bekleyen sistemler için',
-      () => uuidV4().toUpperCase(),
-      { pattern: /^[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}$/ }
-    ),
-    item(
-      'uuid-v4-compact',
-      'UUID v4 — tiresiz kompakt format (32 hex karakter)',
-      '32 karakter · tire içermeyen UUID bekleyen sistemler için',
-      () => uuidV4().replace(/-/g, ''),
-      { pattern: /^[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}$/ }
-    ),
-    item(
-      'guid',
-      'GUID — Microsoft / .NET formatında süslü parantezli {UUID v4}',
-      '38 karakter · büyük harf · Visual Studio "Create GUID" ile aynı biçim',
-      () => `{${uuidV4().toUpperCase()}}`,
-      { pattern: /^\{[0-9A-F]{8}-[0-9A-F]{4}-4[0-9A-F]{3}-[89AB][0-9A-F]{3}-[0-9A-F]{12}\}$/ }
-    ),
-    item(
-      'uuid-v7',
-      'UUID v7 — zaman damgalı, sıralanabilir UUID (RFC 9562)',
-      '36 karakter · 48 bit milisaniye zaman damgası + 74 bit rastgelelik · indeks dostu birincil anahtar',
-      uuidV7,
-      { pattern: /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/ }
-    ),
-    item(
-      'uuid-v4-x10',
-      '10 adet UUID v4 — her satırda bir tane (toplu üretim)',
-      'Seed / test verisi için alt alta 10 UUID',
-      () => Array.from({ length: 10 }, uuidV4).join('\n')
-    ),
-    item(
-      'ulid',
-      'ULID — sıralanabilir benzersiz kimlik (26 karakter, Crockford Base32)',
-      '48 bit milisaniye zaman damgası + 80 bit rastgelelik · sözlük sırası = zaman sırası',
-      ulid,
-      { pattern: /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/ }
-    ),
-    item(
-      'ksuid',
-      'KSUID — K-Sortable Unique ID (27 karakter, Base62)',
-      '32 bit saniye zaman damgası + 128 bit rastgelelik · Segment KSUID formatı',
-      ksuid,
-      { pattern: /^[0-9A-Za-z]{27}$/ }
-    ),
-    item(
-      'nanoid-21',
-      'NanoID — URL-dostu benzersiz kimlik (21 karakter)',
-      'A-Z a-z 0-9 _ - · 126 bit · UUID v4 ile benzer çakışma olasılığı, daha kısa',
-      () => randomString(NANOID, 21),
-      { pattern: /^[A-Za-z0-9_-]{21}$/ }
-    ),
-    item(
-      'nanoid-10',
-      'Kısa ID — 10 karakterlik NanoID (kısa link, slug, sipariş referansı)',
-      'A-Z a-z 0-9 _ - · 60 bit · düşük hacimli kısa kimlikler için',
-      () => randomString(NANOID, 10),
-      { pattern: /^[A-Za-z0-9_-]{10}$/ }
-    ),
-    item(
-      'objectid',
-      'MongoDB ObjectId — 24 hex karakter (12 bayt)',
-      '4 bayt saniye zaman damgası + 8 bayt rastgele değer',
-      objectId,
-      { pattern: /^[0-9a-f]{24}$/ }
-    ),
-    item(
-      'snowflake',
-      'Snowflake ID — 64 bit zaman sıralı sayısal kimlik (Twitter/X formatı)',
-      '41 bit ms zaman damgası + 10 bit rastgele makine ID + 12 bit sıra numarası · ondalık sayı',
-      snowflake,
-      { pattern: /^[1-9][0-9]{17,19}$/ }
-    ),
+  category('id', 'Kimlikler (ID)', "Kayıt, URL, sipariş ID'si · gizli değildir", [
+    {
+      items: [
+        item('uuid-v4', 'UUID v4', 'UUID v4 — rastgele evrensel benzersiz kimlik (RFC 9562, küçük harf)', UUID4, uuidV4),
+        item('uuid-v4-upper', 'UUID v4 BÜYÜK', 'UUID v4 — BÜYÜK HARF formatında', UUID4.toUpperCase(), () => uuidV4().toUpperCase()),
+        item('uuid-v4-compact', 'UUID tiresiz', 'UUID v4 — tiresiz kompakt format (32 hex karakter)', '[0-9a-f]{12}4[0-9a-f]{3}[89ab][0-9a-f]{15}', () => uuidV4().replace(/-/g, '')),
+        item('guid', '.NET GUID', 'GUID — Microsoft / .NET formatında süslü parantezli {UUID v4}', String.raw`\{` + UUID4.toUpperCase() + String.raw`\}`, () => `{${uuidV4().toUpperCase()}}`),
+        item('uuid-v7', 'UUID v7', 'UUID v7 — zaman damgalı, sıralanabilir UUID (RFC 9562)', '[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}', uuidV7),
+        item('uuid-v4-x10', '10× UUID v4', '10 adet UUID v4 — her satırda bir tane (toplu üretim)', String.raw`([0-9a-f-]{36}\n){9}[0-9a-f-]{36}`, () => Array.from({ length: 10 }, uuidV4).join('\n')),
+        item('ulid', 'ULID', 'ULID — sıralanabilir benzersiz kimlik (26 karakter, Crockford Base32)', '[0-7][0-9A-HJKMNP-TV-Z]{25}', ulid),
+        item('ksuid', 'KSUID', 'KSUID — K-Sortable Unique ID (27 karakter, Base62)', '[0-9A-Za-z]{27}', ksuid),
+        item('nanoid-21', 'NanoID', 'NanoID — URL-dostu benzersiz kimlik (21 karakter)', '[A-Za-z0-9_-]{21}', () => randomString(NANOID, 21)),
+        item('nanoid-10', 'Kısa NanoID', 'Kısa ID — 10 karakterlik NanoID (kısa link, slug, sipariş referansı)', '[A-Za-z0-9_-]{10}', () => randomString(NANOID, 10)),
+        item('objectid', 'Mongo ObjectId', 'MongoDB ObjectId — 24 hex karakter (4 bayt zaman damgası + 8 bayt rastgele)', '[0-9a-f]{24}', objectId),
+        item('snowflake', 'Snowflake', 'Snowflake ID — 64 bit zaman sıralı sayısal kimlik (Twitter/X formatı)', '[1-9][0-9]{17,18}', snowflake),
+      ],
+    },
   ]);
 
   /* --- API anahtarları ve oturum token'ları ---------------------------- */
 
-  addGroup('api', [
-    item(
-      'apikey-32',
-      'API anahtarı — 32 karakter Base62 (genel amaçlı)',
-      `A-Z a-z 0-9 · ≈${bitsOf(62, 32)} bit · servisler arası kimlik doğrulama`,
-      () => randomString(BASE62, 32),
-      { length: 32, pattern: /^[A-Za-z0-9]+$/ }
-    ),
-    item(
-      'apikey-64',
-      'API anahtarı — 64 karakter Base62 (yüksek güvenlik)',
-      `A-Z a-z 0-9 · ≈${bitsOf(62, 64)} bit`,
-      () => randomString(BASE62, 64),
-      { length: 64, pattern: /^[A-Za-z0-9]+$/ }
-    ),
-    item(
-      'apikey-sk',
-      "Prefix'li gizli API anahtarı — sk_ + 48 karakter (secret key formatı)",
-      `≈${bitsOf(62, 48)} bit · önek, secret scanning araçlarının sızan anahtarı tanımasını kolaylaştırır`,
-      () => 'sk_' + randomString(BASE62, 48),
-      { length: 51, pattern: /^sk_[A-Za-z0-9]{48}$/ }
-    ),
-    item(
-      'apikey-pk',
-      "Prefix'li public / yayınlanabilir API anahtarı — pk_ + 32 karakter",
-      `≈${bitsOf(62, 32)} bit · istemci tarafında kullanılabilen açık anahtar biçimi`,
-      () => 'pk_' + randomString(BASE62, 32),
-      { length: 35, pattern: /^pk_[A-Za-z0-9]{32}$/ }
-    ),
-    item(
-      'bearer',
-      'Bearer access token — 256 bit, Base64URL (Authorization: Bearer başlığı için)',
-      '43 karakter · opak (opaque) erişim token\'ı',
-      () => toBase64Url(randomBytes(32)),
-      { length: 43, pattern: /^[A-Za-z0-9_-]+$/ }
-    ),
-    item(
-      'refresh',
-      "Refresh token — 512 bit, Base64URL (uzun ömürlü yenileme token'ı)",
-      '86 karakter · veritabanında hash\'lenmiş olarak saklayın',
-      () => toBase64Url(randomBytes(64)),
-      { length: 86, pattern: /^[A-Za-z0-9_-]+$/ }
-    ),
-    item(
-      'session-id',
-      'Oturum (session) kimliği — 128 bit, hex (OWASP önerisi: en az 64 bit)',
-      '32 karakter · session cookie değeri olarak',
-      () => toHex(randomBytes(16)),
-      { length: 32, pattern: /^[0-9a-f]+$/ }
-    ),
-    item(
-      'csrf',
-      "CSRF / XSRF koruma token'ı — 256 bit, hex",
-      '64 karakter · form gizli alanı veya X-CSRF-Token başlığı için',
-      () => toHex(randomBytes(32)),
-      { length: 64, pattern: /^[0-9a-f]+$/ }
-    ),
-    item(
-      'email-token',
-      "E-posta doğrulama / şifre sıfırlama / magic link token'ı — 256 bit, URL-safe",
-      '43 karakter Base64URL · doğrudan linke eklenebilir',
-      () => toBase64Url(randomBytes(32)),
-      { length: 43, pattern: /^[A-Za-z0-9_-]+$/ }
-    ),
-    item(
-      'whsec',
-      "Webhook imzalama secret'ı — whsec_ + 32 bayt Base64 (Standard Webhooks formatı)",
-      'HMAC-SHA256 webhook imzalarını doğrulamak için · 50 karakter',
-      () => 'whsec_' + toBase64(randomBytes(32)),
-      { length: 50, pattern: /^whsec_[A-Za-z0-9+/]{43}=$/ }
-    ),
-    item(
-      'invite',
-      'Davet / referans kodu — 8 karakter, büyük harf + rakam (okunaklı)',
-      `Benzer karakterler (0 O 1 I) hariç · ≈${bitsOf(32, 8)} bit`,
-      () => randomString(CODE_CLEAR, 8),
-      { length: 8, pattern: /^[A-HJ-NP-Z2-9]+$/ }
-    ),
-    item(
-      'basic-auth',
-      'HTTP Basic Auth kimlik bilgisi — rastgele kullanıcı adı + şifre + hazır Authorization başlığı',
-      'Kullanıcı adı, 24 karakter alfanumerik şifre ve Base64 kodlu başlık',
-      basicAuth
-    ),
+  category('api', 'API & oturum', 'Servis erişimi, oturum, e-posta linki', [
+    {
+      items: [
+        item('apikey-32', 'API key 32', 'API anahtarı — 32 karakter Base62 (genel amaçlı)', '[A-Za-z0-9]{32}', () => randomString(BASE62, 32)),
+        item('apikey-64', 'API key 64', 'API anahtarı — 64 karakter Base62 (yüksek güvenlik)', '[A-Za-z0-9]{64}', () => randomString(BASE62, 64)),
+        item('apikey-sk', 'sk_ secret', "Prefix'li gizli API anahtarı — sk_ + 48 karakter (secret key formatı)", 'sk_[A-Za-z0-9]{48}', () => 'sk_' + randomString(BASE62, 48)),
+        item('apikey-pk', 'pk_ public', "Prefix'li public / yayınlanabilir API anahtarı — pk_ + 32 karakter", 'pk_[A-Za-z0-9]{32}', () => 'pk_' + randomString(BASE62, 32)),
+        item('bearer', 'Access token', 'Bearer access token — 256 bit, Base64URL (Authorization: Bearer başlığı için)', '[A-Za-z0-9_-]{43}', () => toBase64Url(randomBytes(32))),
+        item('refresh', 'Refresh token', "Refresh token — 512 bit, Base64URL (uzun ömürlü yenileme token'ı)", '[A-Za-z0-9_-]{86}', () => toBase64Url(randomBytes(64))),
+        item('session-id', 'Session ID', 'Oturum (session) kimliği — 128 bit, hex (OWASP önerisi: en az 64 bit)', '[0-9a-f]{32}', () => toHex(randomBytes(16))),
+        item('csrf', 'CSRF token', "CSRF / XSRF koruma token'ı — 256 bit, hex", '[0-9a-f]{64}', () => toHex(randomBytes(32))),
+        item('email-token', 'E-posta / reset', "E-posta doğrulama / şifre sıfırlama / magic link token'ı — 256 bit, URL-safe", '[A-Za-z0-9_-]{43}', () => toBase64Url(randomBytes(32))),
+        item('whsec', 'Webhook secret', "Webhook imzalama secret'ı — whsec_ + 32 bayt Base64 (Standard Webhooks formatı)", 'whsec_[A-Za-z0-9+/]{43}=', () => 'whsec_' + toBase64(randomBytes(32))),
+        item('basic-auth', 'Basic Auth', 'HTTP Basic Auth — rastgele kullanıcı adı + şifre + hazır Authorization başlığı', String.raw`user_[a-z0-9]{8}:[A-Za-z0-9]{24}\nAuthorization: Basic [A-Za-z0-9+/]+={0,2}`, basicAuth),
+      ],
+    },
   ]);
 
   /* --- JWT ve OAuth ---------------------------------------------------- */
 
-  addGroup('auth', [
-    item(
-      'jwt-hs256',
-      "JWT HS256 imzalama secret'ı — 256 bit (32 bayt), Base64",
-      '44 karakter · HMAC-SHA256 için RFC 7518\'in önerdiği minimum anahtar uzunluğu',
-      () => toBase64(randomBytes(32)),
-      { length: 44, bytes: 32, decode: 'base64' }
-    ),
-    item(
-      'jwt-hs384',
-      "JWT HS384 imzalama secret'ı — 384 bit (48 bayt), Base64",
-      '64 karakter · HMAC-SHA384',
-      () => toBase64(randomBytes(48)),
-      { length: 64, bytes: 48, decode: 'base64' }
-    ),
-    item(
-      'jwt-hs512',
-      "JWT HS512 imzalama secret'ı — 512 bit (64 bayt), Base64",
-      '88 karakter · HMAC-SHA512',
-      () => toBase64(randomBytes(64)),
-      { length: 88, bytes: 64, decode: 'base64' }
-    ),
-    item(
-      'oauth-client',
-      'OAuth 2.0 client_id + client_secret çifti',
-      'client_id: UUID v4 · client_secret: 256 bit Base64URL (43 karakter)',
-      oauthClient
-    ),
-    item(
-      'pkce',
-      'OAuth 2.0 PKCE code_verifier + code_challenge (S256, RFC 7636)',
-      'verifier: 43 karakter · challenge: SHA-256(verifier) → Base64URL',
-      pkce
-    ),
-    item(
-      'oauth-state',
-      'OAuth 2.0 state / OpenID Connect nonce parametresi — 256 bit, Base64URL',
-      '43 karakter · CSRF ve replay saldırılarına karşı her istekte yeni değer',
-      () => toBase64Url(randomBytes(32)),
-      { length: 43, pattern: /^[A-Za-z0-9_-]+$/ }
-    ),
+  category('auth', 'JWT & OAuth', 'Token imzalama, OAuth akışları', [
+    {
+      items: [
+        item('jwt-hs256', 'JWT HS256', "JWT HS256 imzalama secret'ı — 256 bit (32 bayt), Base64", base64Re(32), () => toBase64(randomBytes(32)), { expect: { bytes: 32, decode: 'base64' } }),
+        item('jwt-hs384', 'JWT HS384', "JWT HS384 imzalama secret'ı — 384 bit (48 bayt), Base64", base64Re(48), () => toBase64(randomBytes(48)), { expect: { bytes: 48, decode: 'base64' } }),
+        item('jwt-hs512', 'JWT HS512', "JWT HS512 imzalama secret'ı — 512 bit (64 bayt), Base64", base64Re(64), () => toBase64(randomBytes(64)), { expect: { bytes: 64, decode: 'base64' } }),
+        item('oauth-client', 'OAuth client', 'OAuth 2.0 client_id + client_secret çifti', String.raw`client_id=[0-9a-f-]{36}\nclient_secret=[A-Za-z0-9_-]{43}`, oauthClient),
+        item('pkce', 'PKCE', 'OAuth 2.0 PKCE code_verifier + code_challenge (S256, RFC 7636)', String.raw`code_verifier=[A-Za-z0-9_-]{43}\ncode_challenge=[A-Za-z0-9_-]{43}\ncode_challenge_method=S256`, pkce, { ex: 'code_verifier=… code_challenge=…' }),
+        item('oauth-state', 'state / nonce', 'OAuth 2.0 state / OpenID Connect nonce parametresi — 256 bit, Base64URL', '[A-Za-z0-9_-]{43}', () => toBase64Url(randomBytes(32))),
+      ],
+    },
   ]);
 
-  /* --- Framework / uygulama secret'ları -------------------------------- */
+  /* --- Uygulama / framework / altyapı config secret'ları --------------- */
 
-  addGroup('framework', [
-    item(
-      'laravel',
-      'Laravel APP_KEY — base64: önekli 32 bayt anahtar (AES-256-CBC)',
-      '.env dosyasına APP_KEY değeri olarak · php artisan key:generate eşdeğeri',
-      () => 'base64:' + toBase64(randomBytes(32)),
-      { length: 51, pattern: /^base64:[A-Za-z0-9+/]{43}=$/ }
-    ),
-    item(
-      'django',
-      'Django SECRET_KEY — 50 karakter (get_random_secret_key alfabesi)',
-      'settings.py / .env için · a-z 0-9 !@#$%^&*(-_=+)',
-      () => randomString(DJANGO, 50),
-      { length: 50, charset: new Set(DJANGO) }
-    ),
-    item(
-      'rails',
-      'Ruby on Rails secret_key_base — 128 hex karakter (64 bayt)',
-      'bin/rails secret eşdeğeri · credentials.yml.enc / ENV için',
-      () => toHex(randomBytes(64)),
-      { length: 128, pattern: /^[0-9a-f]+$/ }
-    ),
-    item(
-      'symfony',
-      'Symfony APP_SECRET — 32 hex karakter (16 bayt)',
-      '.env / .env.local dosyası için',
-      () => toHex(randomBytes(16)),
-      { length: 32, pattern: /^[0-9a-f]+$/ }
-    ),
-    item(
-      'phoenix',
-      'Phoenix (Elixir) secret_key_base — 64 karakter',
-      'mix phx.gen.secret eşdeğeri · config/runtime.exs için',
-      () => toBase64(randomBytes(64)).slice(0, 64),
-      { length: 64, pattern: /^[A-Za-z0-9+/]+$/ }
-    ),
-    item(
-      'flask',
-      'Flask SECRET_KEY — 64 hex karakter (32 bayt)',
-      "Python secrets.token_hex(32) eşdeğeri · session cookie imzalama",
-      () => toHex(randomBytes(32)),
-      { length: 64, pattern: /^[0-9a-f]+$/ }
-    ),
-    item(
-      'express',
-      "Express.js express-session / cookie-parser secret'ı — 64 bayt, hex",
-      '128 karakter · session cookie imzalama',
-      () => toHex(randomBytes(64)),
-      { length: 128, pattern: /^[0-9a-f]+$/ }
-    ),
-    item(
-      'authjs',
-      'Auth.js / NextAuth.js AUTH_SECRET (NEXTAUTH_SECRET) — 32 bayt Base64',
-      '44 karakter · openssl rand -base64 32 eşdeğeri',
-      () => toBase64(randomBytes(32)),
-      { length: 44, bytes: 32, decode: 'base64' }
-    ),
-    item(
-      'fernet',
-      'Python cryptography Fernet anahtarı — 32 bayt URL-safe Base64',
-      '44 karakter · Fernet.generate_key() eşdeğeri',
-      () => toBase64UrlPadded(randomBytes(32)),
-      { length: 44, pattern: /^[A-Za-z0-9_-]{43}=$/ }
-    ),
-    item(
-      'wordpress',
-      "WordPress wp-config.php güvenlik anahtarları ve salt'ları — 8 satırlık define bloğu",
-      'AUTH_KEY … NONCE_SALT · her biri 64 karakter · doğrudan wp-config.php\'ye yapıştırın',
-      wordpressSalts
-    ),
-    item(
-      'aspnet-machinekey',
-      'ASP.NET machineKey — validationKey (HMACSHA256) + decryptionKey (AES-256) web.config elemanı',
-      'web.config içinde <system.web> altına yapıştırın · 512 bit + 256 bit',
-      aspNetMachineKey
-    ),
+  const WP_CLASS = String.raw`[A-Za-z0-9!@#$%^&*()_ \[\]{}<>~\`+=,.;:/?|-]`;
+  const WP_LINE = String.raw`define\( '[A-Z_]+', +'${WP_CLASS}{64}' \);`;
+
+  category('config', 'Uygulama config', "Framework .env ve k8s secret'ları", [
+    {
+      items: [
+        item('laravel', 'Laravel APP_KEY', 'Laravel APP_KEY — base64: önekli 32 bayt anahtar (php artisan key:generate eşdeğeri)', 'base64:[A-Za-z0-9+/]{43}=', () => 'base64:' + toBase64(randomBytes(32))),
+        item('django', 'Django SECRET_KEY', 'Django SECRET_KEY — 50 karakter (get_random_secret_key alfabesi)', '[a-z0-9!@#$%^&*(=+)_-]{50}', () => randomString(DJANGO, 50)),
+        item('rails', 'Rails secret_key_base', 'Ruby on Rails secret_key_base — 128 hex karakter (bin/rails secret eşdeğeri)', '[0-9a-f]{128}', () => toHex(randomBytes(64))),
+        item('symfony', 'Symfony APP_SECRET', 'Symfony APP_SECRET — 32 hex karakter (16 bayt)', '[0-9a-f]{32}', () => toHex(randomBytes(16))),
+        item('phoenix', 'Phoenix secret', 'Phoenix (Elixir) secret_key_base — 64 karakter (mix phx.gen.secret eşdeğeri)', '[A-Za-z0-9+/]{64}', () => toBase64(randomBytes(64)).slice(0, 64)),
+        item('flask', 'Flask SECRET_KEY', 'Flask SECRET_KEY — 64 hex karakter (secrets.token_hex(32) eşdeğeri)', '[0-9a-f]{64}', () => toHex(randomBytes(32))),
+        item('express', 'Express session', "Express.js express-session / cookie-parser secret'ı — 64 bayt, hex", '[0-9a-f]{128}', () => toHex(randomBytes(64))),
+        item('authjs', 'Auth.js SECRET', 'Auth.js / NextAuth.js AUTH_SECRET — 32 bayt Base64 (openssl rand -base64 32 eşdeğeri)', base64Re(32), () => toBase64(randomBytes(32)), { expect: { bytes: 32, decode: 'base64' } }),
+        item('fernet', 'Fernet key', 'Python cryptography Fernet anahtarı — 32 bayt URL-safe Base64 (Fernet.generate_key() eşdeğeri)', '[A-Za-z0-9_-]{43}=', () => toBase64UrlPadded(randomBytes(32))),
+        item('wordpress', 'WordPress salts', "WordPress wp-config.php güvenlik anahtarları ve salt'ları — 8 satırlık define bloğu", String.raw`(${WP_LINE}\n){7}${WP_LINE}`, wordpressSalts),
+        item('aspnet-machinekey', 'ASP.NET machineKey', 'ASP.NET machineKey — validationKey (HMACSHA256) + decryptionKey (AES-256) web.config elemanı', String.raw`<machineKey validationKey="[0-9A-F]{128}"\n +decryptionKey="[0-9A-F]{64}"\n +validation="HMACSHA256" decryption="AES" />`, aspNetMachineKey),
+        item('k8s-secret', 'K8s Secret', 'Kubernetes Secret manifesti — rastgele şifre + Base64 kodlanmış data alanı (YAML)', String.raw`apiVersion: v1\nkind: Secret\nmetadata:\n  name: app-secret\ntype: Opaque\ndata:\n  password: [A-Za-z0-9+/]{43}=`, k8sSecret),
+        item('kubeadm-token', 'kubeadm token', 'Kubernetes kubeadm bootstrap token — [a-z0-9]{6}.[a-z0-9]{16} formatında', String.raw`[a-z0-9]{6}\.[a-z0-9]{16}`, () => `${randomString(LOWER + DIGITS, 6)}.${randomString(LOWER + DIGITS, 16)}`),
+      ],
+    },
   ]);
 
   /* --- Simetrik kriptografi -------------------------------------------- */
 
-  addGroup('symmetric', [
-    item('aes128', 'AES-128 şifreleme anahtarı — 128 bit (16 bayt), hex', '32 karakter', () => toHex(randomBytes(16)), { length: 32, pattern: /^[0-9a-f]+$/ }),
-    item('aes192', 'AES-192 şifreleme anahtarı — 192 bit (24 bayt), hex', '48 karakter', () => toHex(randomBytes(24)), { length: 48, pattern: /^[0-9a-f]+$/ }),
-    item('aes256', 'AES-256 şifreleme anahtarı — 256 bit (32 bayt), hex', '64 karakter', () => toHex(randomBytes(32)), { length: 64, pattern: /^[0-9a-f]+$/ }),
-    item('aes256-b64', 'AES-256 şifreleme anahtarı — 256 bit (32 bayt), Base64', '44 karakter', () => toBase64(randomBytes(32)), { length: 44, bytes: 32, decode: 'base64' }),
-    item(
-      'aes256cbc-keyiv',
-      'AES-256-CBC anahtar + IV çifti — hex (openssl enc -K / -iv için)',
-      'Anahtar: 64 karakter · IV: 32 karakter',
-      aesCbcKeyIv
-    ),
-    item('gcm-nonce', 'AES-GCM nonce / IV — 96 bit (12 bayt), hex', '24 karakter · her şifrelemede yeni nonce kullanın', () => toHex(randomBytes(12)), { length: 24, pattern: /^[0-9a-f]+$/ }),
-    item('cbc-iv', 'AES-CBC / AES-CTR başlangıç vektörü (IV) — 128 bit (16 bayt), hex', '32 karakter', () => toHex(randomBytes(16)), { length: 32, pattern: /^[0-9a-f]+$/ }),
-    item('chacha-key', 'ChaCha20-Poly1305 anahtarı — 256 bit (32 bayt), hex', '64 karakter', () => toHex(randomBytes(32)), { length: 64, pattern: /^[0-9a-f]+$/ }),
-    item('xchacha-nonce', 'XChaCha20-Poly1305 nonce — 192 bit (24 bayt), hex', '48 karakter', () => toHex(randomBytes(24)), { length: 48, pattern: /^[0-9a-f]+$/ }),
-    item('hmac256', 'HMAC-SHA256 anahtarı — 256 bit (32 bayt), hex', '64 karakter · mesaj doğrulama / imzalama', () => toHex(randomBytes(32)), { length: 64, pattern: /^[0-9a-f]+$/ }),
-    item('hmac512', 'HMAC-SHA512 anahtarı — 512 bit (64 bayt), hex', '128 karakter', () => toHex(randomBytes(64)), { length: 128, pattern: /^[0-9a-f]+$/ }),
-    item(
-      'salt',
-      "Şifre hash'leme salt'ı — 128 bit (16 bayt), Base64 (Argon2 / scrypt / PBKDF2)",
-      '24 karakter · her kullanıcı için ayrı salt',
-      () => toBase64(randomBytes(16)),
-      { length: 24, bytes: 16, decode: 'base64' }
-    ),
-    item(
-      'pepper',
-      "Şifre hash'leme pepper'ı — 256 bit (32 bayt), Base64 (uygulama tarafında tutulan gizli anahtar)",
-      '44 karakter · veritabanından ayrı saklayın',
-      () => toBase64(randomBytes(32)),
-      { length: 44, bytes: 32, decode: 'base64' }
-    ),
+  category('crypto', 'Şifreleme anahtarı', 'Veri şifreleme (AES) ve imza (HMAC)', [
+    {
+      items: [
+        item('aes128', 'AES-128', 'AES-128 şifreleme anahtarı — 128 bit (16 bayt), hex', '[0-9a-f]{32}', () => toHex(randomBytes(16))),
+        item('aes192', 'AES-192', 'AES-192 şifreleme anahtarı — 192 bit (24 bayt), hex', '[0-9a-f]{48}', () => toHex(randomBytes(24))),
+        item('aes256', 'AES-256', 'AES-256 şifreleme anahtarı — 256 bit (32 bayt), hex', '[0-9a-f]{64}', () => toHex(randomBytes(32))),
+        item('aes256-b64', 'AES-256 Base64', 'AES-256 şifreleme anahtarı — 256 bit (32 bayt), Base64', base64Re(32), () => toBase64(randomBytes(32)), { expect: { bytes: 32, decode: 'base64' } }),
+        item('aes256cbc-keyiv', 'AES-CBC key + IV', 'AES-256-CBC anahtar + IV çifti — hex (openssl enc -K / -iv için)', String.raw`key=[0-9a-f]{64}\niv=[0-9a-f]{32}`, aesCbcKeyIv),
+        item('gcm-nonce', 'GCM nonce', 'AES-GCM nonce / IV — 96 bit (12 bayt), hex · her şifrelemede yeni nonce kullanın', '[0-9a-f]{24}', () => toHex(randomBytes(12))),
+        item('cbc-iv', 'CBC / CTR IV', 'AES-CBC / AES-CTR başlangıç vektörü (IV) — 128 bit (16 bayt), hex', '[0-9a-f]{32}', () => toHex(randomBytes(16))),
+        item('chacha-key', 'ChaCha20 key', 'ChaCha20-Poly1305 anahtarı — 256 bit (32 bayt), hex', '[0-9a-f]{64}', () => toHex(randomBytes(32))),
+        item('xchacha-nonce', 'XChaCha nonce', 'XChaCha20-Poly1305 nonce — 192 bit (24 bayt), hex', '[0-9a-f]{48}', () => toHex(randomBytes(24))),
+        item('hmac256', 'HMAC-SHA256', 'HMAC-SHA256 anahtarı — 256 bit (32 bayt), hex', '[0-9a-f]{64}', () => toHex(randomBytes(32))),
+        item('hmac512', 'HMAC-SHA512', 'HMAC-SHA512 anahtarı — 512 bit (64 bayt), hex', '[0-9a-f]{128}', () => toHex(randomBytes(64))),
+        item('salt', 'Salt', "Şifre hash'leme salt'ı — 128 bit (16 bayt), Base64 (Argon2 / scrypt / PBKDF2)", base64Re(16), () => toBase64(randomBytes(16)), { expect: { bytes: 16, decode: 'base64' } }),
+        item('pepper', 'Pepper', "Şifre hash'leme pepper'ı — 256 bit (32 bayt), Base64 (veritabanından ayrı saklanan gizli anahtar)", base64Re(32), () => toBase64(randomBytes(32)), { expect: { bytes: 32, decode: 'base64' } }),
+      ],
+    },
   ]);
 
-  /* --- Asimetrik anahtar çiftleri -------------------------------------- */
+  /* --- Asimetrik anahtar çiftleri ve SSH ------------------------------- */
 
-  addGroup('asymmetric', [
-    item('rsa2048', 'RSA 2048 bit anahtar çifti — PEM (PKCS#8 private + SPKI public)', 'JWT RS256, imzalama, TLS · tarayıcıda WebCrypto ile üretilir', () => pemKeyPair(RSA(2048)), { kind: 'pem-rsa' }),
-    item('rsa3072', 'RSA 3072 bit anahtar çifti — PEM (PKCS#8 private + SPKI public)', '128 bit güvenlik seviyesi · üretimi birkaç saniye sürebilir', () => pemKeyPair(RSA(3072)), { kind: 'pem-rsa' }),
-    item('rsa4096', 'RSA 4096 bit anahtar çifti — PEM (PKCS#8 private + SPKI public)', 'Yüksek güvenlik · üretimi birkaç saniye sürebilir', () => pemKeyPair(RSA(4096)), { kind: 'pem-rsa' }),
-    item('p256', 'ECDSA P-256 (secp256r1) anahtar çifti — PEM', 'JWT ES256, TLS, imzalama', () => pemKeyPair({ name: 'ECDSA', namedCurve: 'P-256' }), { kind: 'pem-ec' }),
-    item('p384', 'ECDSA P-384 (secp384r1) anahtar çifti — PEM', 'JWT ES384', () => pemKeyPair({ name: 'ECDSA', namedCurve: 'P-384' }), { kind: 'pem-ec' }),
-    item('p521', 'ECDSA P-521 (secp521r1) anahtar çifti — PEM', 'JWT ES512', () => pemKeyPair({ name: 'ECDSA', namedCurve: 'P-521' }), { kind: 'pem-ec' }),
-    item('ed25519', 'Ed25519 anahtar çifti — PEM (EdDSA imzalama)', 'JWT EdDSA, modern ve hızlı imzalama', () => pemKeyPair({ name: 'Ed25519' }), { kind: 'pem-ed' }),
-    item('x25519', 'X25519 anahtar çifti — PEM (ECDH anahtar değişimi)', 'Diffie-Hellman anahtar anlaşması için', () => pemKeyPair({ name: 'X25519' }, ['deriveBits']), { kind: 'pem-x' }),
-    item('jwk-rs256', 'JWK anahtar çifti — RS256 (RSA 2048), JSON Web Key + JWKS formatında', 'kid dahil · private JWK + yayınlanabilir public JWKS', () => jwkKeyPair(RSA(2048), 'RS256'), { kind: 'jwk' }),
-    item('jwk-es256', 'JWK anahtar çifti — ES256 (ECDSA P-256), JSON Web Key + JWKS formatında', 'kid dahil · private JWK + yayınlanabilir public JWKS', () => jwkKeyPair({ name: 'ECDSA', namedCurve: 'P-256' }, 'ES256'), { kind: 'jwk' }),
+  const PEM_PAIR_RE = String.raw`-----BEGIN PRIVATE KEY-----\n[A-Za-z0-9+/=\n]+\n-----END PRIVATE KEY-----\n-----BEGIN PUBLIC KEY-----\n[A-Za-z0-9+/=\n]+\n-----END PUBLIC KEY-----\n`;
+  const PEM_EX = '-----BEGIN PRIVATE KEY----- MIIE…';
+  const JWK_RE = String.raw`\{\n  "kid": "[A-Za-z0-9_-]{16}",[\s\S]+\}\n\n\{\n  "keys": \[[\s\S]+\]\n\}\n`;
+  const SSH_RE = (type, prefix) =>
+    String.raw`-----BEGIN OPENSSH PRIVATE KEY-----\n[A-Za-z0-9+/=\n]+\n-----END OPENSSH PRIVATE KEY-----\n\n${type} ${prefix}[A-Za-z0-9+/]+={0,2}\n`;
+  const SSH_EX = '-----BEGIN OPENSSH PRIVATE KEY----- b3Bl…';
+  const ECDSA = (curve) => ({ name: 'ECDSA', namedCurve: curve });
+
+  category('keypair', 'Anahtar çifti', 'İmza, TLS, JWT RS/ES, SSH erişimi', [
+    {
+      items: [
+        item('rsa2048', 'RSA 2048', 'RSA 2048 bit anahtar çifti — PEM (PKCS#8 private + SPKI public) · JWT RS256, TLS', PEM_PAIR_RE, () => pemKeyPair(RSA(2048)), { ex: PEM_EX, expect: { kind: 'pem-rsa' } }),
+        item('rsa3072', 'RSA 3072', 'RSA 3072 bit anahtar çifti — PEM (PKCS#8 private + SPKI public)', PEM_PAIR_RE, () => pemKeyPair(RSA(3072)), { ex: PEM_EX, expect: { kind: 'pem-rsa' } }),
+        item('rsa4096', 'RSA 4096', 'RSA 4096 bit anahtar çifti — PEM (PKCS#8 private + SPKI public)', PEM_PAIR_RE, () => pemKeyPair(RSA(4096)), { ex: PEM_EX, expect: { kind: 'pem-rsa' } }),
+        item('p256', 'ECDSA P-256', 'ECDSA P-256 (secp256r1) anahtar çifti — PEM · JWT ES256, TLS', PEM_PAIR_RE, () => pemKeyPair(ECDSA('P-256')), { ex: PEM_EX, expect: { kind: 'pem-ec' } }),
+        item('p384', 'ECDSA P-384', 'ECDSA P-384 (secp384r1) anahtar çifti — PEM · JWT ES384', PEM_PAIR_RE, () => pemKeyPair(ECDSA('P-384')), { ex: PEM_EX, expect: { kind: 'pem-ec' } }),
+        item('p521', 'ECDSA P-521', 'ECDSA P-521 (secp521r1) anahtar çifti — PEM · JWT ES512', PEM_PAIR_RE, () => pemKeyPair(ECDSA('P-521')), { ex: PEM_EX, expect: { kind: 'pem-ec' } }),
+        item('ed25519', 'Ed25519', 'Ed25519 anahtar çifti — PEM (EdDSA imzalama)', PEM_PAIR_RE, () => pemKeyPair({ name: 'Ed25519' }), { ex: PEM_EX, expect: { kind: 'pem-ed' } }),
+        item('x25519', 'X25519', 'X25519 anahtar çifti — PEM (ECDH anahtar değişimi)', PEM_PAIR_RE, () => pemKeyPair({ name: 'X25519' }, ['deriveBits']), { ex: PEM_EX, expect: { kind: 'pem-x' } }),
+        item('jwk-rs256', 'JWK RS256', 'JWK anahtar çifti — RS256 (RSA 2048), private JWK + public JWKS', JWK_RE, () => jwkKeyPair(RSA(2048), 'RS256'), { ex: '{ "kid": "…", "kty": "RSA", … }', expect: { kind: 'jwk' } }),
+        item('jwk-es256', 'JWK ES256', 'JWK anahtar çifti — ES256 (ECDSA P-256), private JWK + public JWKS', JWK_RE, () => jwkKeyPair(ECDSA('P-256'), 'ES256'), { ex: '{ "kid": "…", "kty": "EC", … }', expect: { kind: 'jwk' } }),
+        item('ssh-ed25519', 'SSH Ed25519', 'SSH anahtar çifti — Ed25519 (OpenSSH private key + ssh-ed25519 public key, parolasız)', SSH_RE('ssh-ed25519', 'AAAAC3NzaC1lZDI1NTE5'), sshEd25519, { ex: SSH_EX, expect: { kind: 'ssh' } }),
+        item('ssh-rsa3072', 'SSH RSA 3072', 'SSH anahtar çifti — RSA 3072 bit (OpenSSH private key + ssh-rsa public key, parolasız)', SSH_RE('ssh-rsa', 'AAAAB3NzaC1yc2E'), () => sshRsa(3072), { ex: SSH_EX, expect: { kind: 'ssh' } }),
+        item('ssh-rsa4096', 'SSH RSA 4096', 'SSH anahtar çifti — RSA 4096 bit (OpenSSH private key + ssh-rsa public key, parolasız)', SSH_RE('ssh-rsa', 'AAAAB3NzaC1yc2E'), () => sshRsa(4096), { ex: SSH_EX, expect: { kind: 'ssh' } }),
+      ],
+    },
   ]);
 
-  addGroup('asymmetric', [
-    item(
-      'ssh-ed25519',
-      'SSH anahtar çifti — Ed25519 (OpenSSH private key + ssh-ed25519 public key)',
-      'Önerilen modern SSH anahtarı · ~/.ssh/id_ed25519 · parolasız (isterseniz ssh-keygen -p ile parola ekleyin)',
-      sshEd25519,
-      { kind: 'ssh' }
-    ),
-    item(
-      'ssh-rsa3072',
-      'SSH anahtar çifti — RSA 3072 bit (OpenSSH private key + ssh-rsa public key)',
-      'ssh-keygen varsayılan RSA boyutu · ~/.ssh/id_rsa · parolasız',
-      () => sshRsa(3072),
-      { kind: 'ssh' }
-    ),
-    item(
-      'ssh-rsa4096',
-      'SSH anahtar çifti — RSA 4096 bit (OpenSSH private key + ssh-rsa public key)',
-      'Eski sistemlerle uyumlu yüksek güvenlik · ~/.ssh/id_rsa · parolasız',
-      () => sshRsa(4096),
-      { kind: 'ssh' }
-    ),
-  ]);
+  /* --- Kodlar: 2FA, kurtarma, lisans, davet, Wi-Fi --------------------- */
 
-  /* --- 2FA / OTP / kodlar ---------------------------------------------- */
+  const RC = '[a-hjkmnp-z2-9]';
+  const LC = '[A-HJ-NP-Z2-9]';
 
-  addGroup('otp', [
-    item(
-      'totp-secret',
-      "TOTP 2FA secret'ı — 160 bit Base32 (Google Authenticator / Authy uyumlu, RFC 6238)",
-      '32 karakter · A-Z 2-7',
-      () => toBase32(randomBytes(20)),
-      { length: 32, pattern: /^[A-Z2-7]+$/ }
-    ),
-    item(
-      'totp-uri',
-      'TOTP otpauth:// URI — QR koda dönüştürülmeye hazır 2FA kurulum linki',
-      '160 bit secret · SHA1 · 6 hane · 30 saniye',
-      totpUri
-    ),
-    item('otp6', '6 haneli tek kullanımlık doğrulama kodu (OTP / SMS / e-posta kodu)', '000000-999999 arası, baştaki sıfırlar korunur', () => randomString(DIGITS, 6), { length: 6, pattern: /^[0-9]+$/ }),
-    item('otp8', '8 haneli tek kullanımlık doğrulama kodu (OTP)', '00000000-99999999 arası', () => randomString(DIGITS, 8), { length: 8, pattern: /^[0-9]+$/ }),
-    item(
-      'recovery',
-      '2FA yedek kurtarma kodları — 10 adet, xxxxx-xxxxx formatında',
-      `Her kod ≈${bitsOf(RECOVERY.length, 10)} bit · benzer karakterler hariç · her satırda bir kod`,
-      () => Array.from({ length: 10 }, () => grouped(RECOVERY, 2, 5)).join('\n')
-    ),
-    item(
-      'license',
-      'Lisans / ürün anahtarı — XXXXX-XXXXX-XXXXX-XXXXX-XXXXX formatında',
-      `25 karakter · büyük harf + rakam · benzer karakterler hariç · ≈${bitsOf(32, 25)} bit`,
-      () => grouped(CODE_CLEAR, 5, 5),
-      { length: 29, pattern: /^([A-HJ-NP-Z2-9]{5}-){4}[A-HJ-NP-Z2-9]{5}$/ }
-    ),
-  ]);
-
-  /* --- Altyapı / DevOps ------------------------------------------------ */
-
-  addGroup('infra', [
-    item(
-      'k8s-secret',
-      'Kubernetes Secret manifesti — rastgele şifre + Base64 kodlanmış data alanı (YAML)',
-      '32 karakter alfanumerik değer · kubectl apply -f ile uygulanmaya hazır',
-      k8sSecret
-    ),
-    item(
-      'kubeadm-token',
-      'Kubernetes kubeadm bootstrap token — [a-z0-9]{6}.[a-z0-9]{16} formatında',
-      'kubeadm join / kubeadm token create için',
-      () => `${randomString(LOWER + DIGITS, 6)}.${randomString(LOWER + DIGITS, 16)}`,
-      { length: 23, pattern: /^[a-z0-9]{6}\.[a-z0-9]{16}$/ }
-    ),
-    item(
-      'wifi-63',
-      'Wi-Fi WPA2 / WPA3 parolası — 63 karakter (izin verilen maksimum uzunluk)',
-      `a-z A-Z 0-9 ${SYM_BASIC} · ≈${bitsOf(74, 63)} bit`,
-      () => password(63, [LOWER, UPPER, DIGITS, SYM_BASIC]),
-      { length: 63 }
-    ),
-    item(
-      'wifi-guest',
-      'Wi-Fi misafir ağı parolası — 16 karakter, okunaklı ve kolay yazılır (xxxx-xxxx-xxxx-xxxx)',
-      `Küçük harf + rakam, benzer karakterler hariç · ≈${bitsOf(RECOVERY.length, 16)} bit`,
-      () => grouped(RECOVERY, 4, 4),
-      { length: 19, pattern: /^([a-z2-9]{4}-){3}[a-z2-9]{4}$/ }
-    ),
+  category('codes', 'Kodlar', '2FA, kurtarma, lisans, davet, Wi-Fi', [
+    {
+      items: [
+        item('totp-secret', 'TOTP secret', "TOTP 2FA secret'ı — 160 bit Base32 (Google Authenticator / Authy uyumlu, RFC 6238)", '[A-Z2-7]{32}', () => toBase32(randomBytes(20))),
+        item('totp-uri', 'TOTP URI', 'TOTP otpauth:// URI — QR koda dönüştürülmeye hazır 2FA kurulum linki', String.raw`otpauth://totp/[^?]+\?secret=[A-Z2-7]{32}&issuer=[^&]+&algorithm=SHA1&digits=6&period=30`, totpUri),
+        item('otp6', 'OTP 6 hane', '6 haneli tek kullanımlık doğrulama kodu (OTP / SMS / e-posta kodu)', '[0-9]{6}', () => randomString(DIGITS, 6)),
+        item('otp8', 'OTP 8 hane', '8 haneli tek kullanımlık doğrulama kodu (OTP)', '[0-9]{8}', () => randomString(DIGITS, 8)),
+        item('recovery', 'Kurtarma kodları', '2FA yedek kurtarma kodları — 10 adet, xxxxx-xxxxx formatında', `(${RC}{5}-${RC}{5}\\n){9}${RC}{5}-${RC}{5}`, () => Array.from({ length: 10 }, () => grouped(RECOVERY, 2, 5)).join('\n')),
+        item('license', 'Lisans anahtarı', 'Lisans / ürün anahtarı — XXXXX-XXXXX-XXXXX-XXXXX-XXXXX formatında', `(${LC}{5}-){4}${LC}{5}`, () => grouped(CODE_CLEAR, 5, 5)),
+        item('invite', 'Davet kodu', 'Davet / referans kodu — 8 karakter, büyük harf + rakam (benzer karakterler hariç)', `${LC}{8}`, () => randomString(CODE_CLEAR, 8)),
+        item('wifi-63', 'Wi-Fi 63', 'Wi-Fi WPA2 / WPA3 parolası — 63 karakter (izin verilen maksimum uzunluk)', '[A-Za-z0-9!@#$%^&*=+_-]{63}', () => password(63, [LOWER, UPPER, DIGITS, SYM_BASIC]), { expect: { requiredSets: [LOWER, UPPER, DIGITS, SYM_BASIC] } }),
+        item('wifi-guest', 'Wi-Fi misafir', 'Wi-Fi misafir ağı parolası — 16 karakter, okunaklı ve kolay yazılır (xxxx-xxxx-xxxx-xxxx)', `(${RC}{4}-){3}${RC}{4}`, () => grouped(RECOVERY, 4, 4)),
+      ],
+    },
   ]);
 
   root.SecretGen = {
-    GROUPS,
+    CATEGORIES,
+    allItems: () => CATEGORIES.flatMap((c) => c.rows.flatMap((r) => r.items)),
     // Testler için dışa açılan yardımcılar
     internals: {
       randomInt,
