@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; img-src data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <title>Şifre &amp; Token Üretici</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+  <script src="generators.js" defer></script>
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main id="buttons"></main>
+
+  <dialog id="result" aria-labelledby="result-title" aria-describedby="result-detail">
+    <div class="sheet">
+      <header>
+        <h2 id="result-title"></h2>
+        <p id="result-detail"></p>
+      </header>
+      <div id="result-parts"></div>
+      <p id="result-status" role="status" aria-live="polite"></p>
+      <footer>
+        <button type="button" class="btn" id="btn-regen">Yeniden üret</button>
+        <button type="button" class="btn" id="btn-copy">Tümünü kopyala</button>
+        <button type="button" class="btn primary" id="btn-close" autofocus>Kapat</button>
+      </footer>
+    </div>
+  </dialog>
+</body>
+</html>
