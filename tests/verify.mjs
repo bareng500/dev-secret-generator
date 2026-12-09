@@ -48,18 +48,113 @@ function run(cmd, args, input) {
   return { ...r, stdout: (r.stdout || '').replace(/\r/g, ''), stderr: (r.stderr || '').replace(/\r/g, '') };
 }
 
+/* --- İki dillilik: her görünen metin ya dilden bağımsız string ya da { en, tr } --- */
+const LANGS = ['en', 'tr'];
+const textIn = (v, lang) => (typeof v === 'string' ? v : v && v[lang]);
+const bilingual = (v) => typeof v === 'string' || (v && LANGS.every((l) => typeof v[l] === 'string' && v[l].length > 0));
+
+// Ulusal kimlik numaraları gerçek veri olmasa da çıktıya yazılmaz (KVKK politikası).
+const show = (it, text) => (it.id.startsWith('nid-') ? '[maskelendi]' : JSON.stringify(String(text).slice(0, 120)));
+
 const items = SecretGen.allItems();
 const ids = new Set();
 for (const c of CATEGORIES) {
-  ok(c.name && c.need && c.rows.length > 0, c.id, 'kategori adı / ihtiyaç açıklaması eksik');
+  ok(bilingual(c.name) && bilingual(c.need) && c.rows.length > 0, c.id, 'kategori adı / ihtiyaç açıklaması eksik veya tek dilli');
+  for (const r of c.rows) if (r.label !== undefined) ok(bilingual(r.label), c.id, 'satır etiketi tek dilli');
 }
 for (const it of items) {
   ok(!ids.has(it.id), it.id, 'kimlik tekrar ediyor');
   ids.add(it.id);
-  ok(it.title.length > 15, it.id, 'popup başlığı çok kısa');
-  ok(it.short && it.short.length <= 22, it.id, `buton adı boş veya uzun: ${it.short}`);
+  ok(typeof it.title === 'object' && bilingual(it.title), it.id, 'popup başlığı iki dilli değil');
+  for (const l of LANGS) {
+    ok(textIn(it.title, l).length > 15, it.id, `popup başlığı çok kısa (${l})`);
+    ok(bilingual(it.short) && textIn(it.short, l).length <= 22, it.id, `buton adı boş / uzun (${l})`);
+  }
   ok(typeof it.re === 'string' && it.re.length > 3, it.id, 'regex eksik');
 }
+
+/* --- Ulusal kimlik numaraları: üreticiden bağımsız yazılmış doğrulayıcılar --- */
+const digits = (s) => Array.from(s.replace(/\D/g, ''), Number);
+const CF_ODD_MAP = { 0: 1, 1: 0, 2: 5, 3: 7, 4: 9, 5: 13, 6: 15, 7: 17, 8: 19, 9: 21, A: 1, B: 0, C: 5, D: 7, E: 9, F: 13, G: 15, H: 17, I: 19, J: 21, K: 2, L: 4, M: 18, N: 20, O: 11, P: 3, Q: 6, R: 8, S: 12, T: 14, U: 16, V: 10, W: 22, X: 25, Y: 24, Z: 23 };
+const VD = [[0,1,2,3,4,5,6,7,8,9],[1,2,3,4,0,6,7,8,9,5],[2,3,4,0,1,7,8,9,5,6],[3,4,0,1,2,8,9,5,6,7],[4,0,1,2,3,9,5,6,7,8],[5,9,8,7,6,0,4,3,2,1],[6,5,9,8,7,1,0,4,3,2],[7,6,5,9,8,2,1,0,4,3],[8,7,6,5,9,3,2,1,0,4],[9,8,7,6,5,4,3,2,1,0]]; // prettier-ignore
+const VP = [[0,1,2,3,4,5,6,7,8,9],[1,5,7,6,2,8,3,0,9,4],[5,8,0,3,7,9,6,1,4,2],[8,9,1,6,0,4,3,5,2,7],[9,4,5,3,1,2,6,8,7,0],[4,2,8,6,5,7,3,9,0,1],[2,7,9,3,8,0,6,4,1,5],[7,0,4,6,9,1,3,2,5,8]]; // prettier-ignore
+const luhnValid = (d) => d.slice().reverse().reduce((s, x, i) => s + (i % 2 ? (x * 2 > 9 ? x * 2 - 9 : x * 2) : x), 0) % 10 === 0;
+
+const NATIONAL = {
+  'nid-tr': (v) => {
+    const d = digits(v);
+    if (d.length !== 11 || d[0] === 0) return false;
+    const d10 = (((d[0] + d[2] + d[4] + d[6] + d[8]) * 7 - (d[1] + d[3] + d[5] + d[7])) % 10 + 10) % 10;
+    return d10 === d[9] && d.slice(0, 10).reduce((a, b) => a + b, 0) % 10 === d[10];
+  },
+  'nid-us': (v) => {
+    const [a, g, s] = v.split('-').map(Number);
+    return a > 0 && a !== 666 && a < 900 && g > 0 && s > 0;
+  },
+  'nid-uk': (v) => {
+    const p = v.slice(0, 2);
+    return !['BG', 'GB', 'KN', 'NK', 'NT', 'TN', 'ZZ'].includes(p) && !/[DFIQUV]/.test(p) && p[1] !== 'O';
+  },
+  'nid-de': (v) => {
+    const d = digits(v);
+    if (d.length !== 11 || d[0] === 0) return false;
+    const counts = new Array(10).fill(0);
+    d.slice(0, 10).forEach((x) => counts[x]++);
+    const multi = counts.filter((c) => c > 1);
+    if (multi.length !== 1 || multi[0] > 3 || /(\d)\1\1/.test(v.slice(0, 10))) return false;
+    // ISO 7064 MOD 11,10 doğrulama biçimi: son hane işlendiğinde ara toplam 1 olmalı.
+    let p = 10;
+    for (let i = 0; i < 10; i++) {
+      const s = (d[i] + p) % 10 || 10;
+      p = (2 * s) % 11;
+    }
+    return (p + d[10]) % 10 === 1;
+  },
+  'nid-fr': (v) => {
+    const s = v.replace(/ /g, '');
+    const month = Number(s.slice(3, 5));
+    return month >= 1 && month <= 12 && s.slice(5, 7) !== '20' && (BigInt(s.slice(0, 13)) + BigInt(s.slice(13))) % 97n === 0n;
+  },
+  'nid-es': (v) => 'TRWAGMYFPDXBNJZSQVHLCKE'.charAt(Number(v.slice(0, 8)) % 23) === v[8],
+  'nid-it': (v) => {
+    let sum = 0;
+    for (let i = 0; i < 15; i++) sum += i % 2 === 0 ? CF_ODD_MAP[v[i]] : /\d/.test(v[i]) ? Number(v[i]) : v.charCodeAt(i) - 65;
+    const day = Number(v.slice(9, 11));
+    return (day >= 1 && day <= 31) || (day >= 41 && day <= 71) ? String.fromCharCode(65 + (sum % 26)) === v[15] : false;
+  },
+  'nid-nl': (v) => {
+    const d = digits(v);
+    return (d.slice(0, 8).reduce((a, x, i) => a + x * (9 - i), 0) - d[8]) % 11 === 0;
+  },
+  'nid-pl': (v) => {
+    const d = digits(v);
+    const w = [1, 3, 7, 9, 1, 3, 7, 9, 1, 3, 1];
+    const month = Number(v.slice(2, 4)) % 20;
+    return month >= 1 && month <= 12 && d.reduce((a, x, i) => a + x * w[i], 0) % 10 === 0;
+  },
+  'nid-br': (v) => {
+    const d = digits(v);
+    const check = (n) => {
+      const r = 11 - (d.slice(0, n).reduce((a, x, i) => a + x * (n + 1 - i), 0) % 11);
+      return r >= 10 ? 0 : r;
+    };
+    return check(9) === d[9] && check(10) === d[10];
+  },
+  'nid-cn': (v) => {
+    // ISO 7064 MOD 11-2: Σ a_i · 2^(17−i) ≡ 1 (mod 11), X = 10
+    const vals = Array.from(v, (c) => (c === 'X' ? 10 : Number(c)));
+    return vals.reduce((a, x, i) => a + x * (2 ** (17 - i) % 11), 0) % 11 === 1;
+  },
+  'nid-in': (v) => {
+    let c = 0;
+    digits(v).reverse().forEach((x, i) => {
+      c = VD[c][VP[i % 8][x]];
+    });
+    return c === 0;
+  },
+  'nid-ca': (v) => luhnValid(digits(v)),
+};
+const NATIONAL_HAS_CHECKSUM = new Set(Object.keys(NATIONAL).filter((k) => k !== 'nid-us' && k !== 'nid-uk'));
 
 const now = Date.now();
 
@@ -74,16 +169,29 @@ for (const it of items) {
     const { parts, copy } = normalize(raw);
     ok(copy && copy.length > 0, it.id, 'boş çıktı');
     // ("NaN" aranmaz: rastgele Base64 içinde tesadüfen geçebilir; biçimi zaten regex doğruluyor.)
-    ok(!/undefined|\[object /.test(copy), it.id, `şüpheli çıktı: ${copy.slice(0, 80)}`);
-    for (const p of parts) ok(typeof p.value === 'string' && p.value.length > 0, it.id, 'boş parça');
+    ok(!/undefined|\[object /.test(copy), it.id, `şüpheli çıktı: ${show(it, copy)}`);
+    for (const p of parts) {
+      ok(typeof p.value === 'string' && p.value.length > 0, it.id, 'boş parça');
+      if (p.label !== null && p.label !== undefined) ok(bilingual(p.label), it.id, 'parça etiketi tek dilli');
+    }
     seen.add(copy);
 
     // Butonda gösterilen regex, panoya giden metnin TAMAMIYLA eşleşmeli.
-    ok(new RegExp(`^(?:${it.re})$`).test(copy), it.id, `regex uyuşmadı: /${it.re}/ ← ${JSON.stringify(copy.slice(0, 120))}`);
+    ok(new RegExp(`^(?:${it.re})$`).test(copy), it.id, `regex uyuşmadı: /${it.re}/ ← ${show(it, copy)}`);
 
     const e = it.expect;
     if (!e || parts.length !== 1) continue;
     const v = parts[0].value;
+    if (e.national) {
+      ok(NATIONAL[e.national](v), it.id, 'kimlik numarası doğrulamadan geçmedi');
+      if (NATIONAL_HAS_CHECKSUM.has(e.national)) {
+        // Mutasyon: kontrol hanesi/harfi değiştirilince doğrulama başarısız olmalı.
+        const last = v[v.length - 1];
+        const pool = /\d/.test(last) ? '0123456789' : 'ABCDEFGHIJKLMNOPQRSTUVWXYZ';
+        const alt = pool[(pool.indexOf(last) + 1 + internals.randomInt(pool.length - 1)) % pool.length];
+        ok(!NATIONAL[e.national](v.slice(0, -1) + alt), it.id, 'bozuk kontrol hanesi fark edilmedi');
+      }
+    }
     if (e.requiredSets) {
       for (const set of e.requiredSets) {
         ok(Array.from(v).some((c) => set.includes(c)), it.id, `zorunlu küme eksik (${set.slice(0, 10)}…): ${v}`);

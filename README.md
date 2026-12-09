@@ -4,10 +4,12 @@ Yazılım geliştirmede kullanılan şifre, token, anahtar ve kimlik türlerini 
 
 **Canlı:** https://bareng500.github.io/dev-secret-generator/
 
-- 180 buton, ihtiyaca göre 9 kategoride. Soldaki sütun her kategorinin ne için kullanıldığını söyler
+- 193 buton, ihtiyaca göre 10 kategoride. Soldaki sütun her kategorinin ne için kullanıldığını söyler
   (ör. *Şifreler — insanların gireceği hesap şifreleri*, *Kimlikler — kayıt / URL ID'si, gizli değildir*).
 - Şifrelerde satır = karakter türü, buton = uzunluk; rastgele değerlerde satır = format (Hex, Base64…), buton = bit sayısı.
 - Her buton: kısa ad + örnek çıktı + çıktının tamamını tarif eden regex. Testler her regex'in gerçek çıktıyla eşleştiğini doğrular.
+- Arayüz **İngilizce (varsayılan) ve Türkçe**. Dil, sol üstteki iki küçük bayrakla değiştirilir ve tarayıcıda hatırlanır.
+  Bayraklar yalnızca ilk kategori başlığının üstünde durur; hiçbir sütunu veya butonu kaydırmaz.
 - Geniş ekranda tüm butonlar **tek ekrana sığar, kaydırma yok**: yazı boyutu pencere yüksekliğine göre otomatik ayarlanır.
   Dar ekranda (telefon) sayfa tek sütuna geçer ve kaydırılır.
 - Fare bir butonun üzerine gelince buton genişler, aynı satırdaki diğerleri daralarak yer açar; butonlar hiçbir durumda üst üste binmez.
@@ -23,12 +25,13 @@ Yazılım geliştirmede kullanılan şifre, token, anahtar ve kimlik türlerini 
 - Hiçbir değer ağa gönderilmez veya saklanmaz. Sayfanın Content-Security-Policy'si `connect-src 'none'` içerir: sayfa hiçbir sunucuya istek atamaz.
 - Harici kütüphane, CDN veya build adımı yok: `index.html`, `styles.css`, `generators.js`, `app.js`.
 
-## Neler üretiliyor? (180 buton)
+## Neler üretiliyor? (193 buton)
 
 | Kategori | Butonlar |
 |---|---|
 | **Şifreler** (her uzunluk × karmaşıklık ayrı buton) | Sadece rakam / PIN (4–16) · sadece küçük harf (8–32) · büyük+küçük harf (8–32) · alfanumerik (8–64) · harf+rakam+temel sembol (8–128) · tüm özel karakterler (8–128) · okunaklı, benzer karakterler hariç (8–32) · veritabanı / connection string güvenli (16–64) |
 | **Bit uzunluğuna göre rastgele değer** | Hex: 32, 64, 96, 128, 160, 192, 224, 256, 384, 512, 1024, 2048, 4096 bit · BÜYÜK HARF Hex: 128, 256, 512 · Base64: 64–2048 bit · Base64URL: 64–1024 bit · Base32: 80, 128, 160, 256 bit · Base62: 64–512 bit |
+| **Ulusal kimlik numaraları** (test verisi) | TR T.C. Kimlik No · US SSN · UK NINO · DE Steuer-IdNr · FR NIR · ES DNI · IT Codice Fiscale · NL BSN · PL PESEL · BR CPF · CN Yerleşik kimlik no · IN Aadhaar · CA SIN — her biri o ülkenin format ve kontrol hanesi kuralına uyan **rastgele** değer |
 | **Kimlikler (ID)** | UUID v4 (küçük, BÜYÜK, tiresiz) · .NET GUID `{…}` · UUID v7 · 10'lu UUID listesi · ULID · KSUID · NanoID (21 ve 10) · MongoDB ObjectId · Snowflake ID |
 | **API & oturum** | API anahtarı (32/64) · `sk_` / `pk_` önekli anahtar · Bearer access token · refresh token · session ID · CSRF token · e-posta doğrulama / şifre sıfırlama token'ı · webhook secret (`whsec_`) · davet kodu · HTTP Basic Auth |
 | **JWT & OAuth** | HS256 / HS384 / HS512 secret · OAuth client_id + client_secret · PKCE code_verifier + code_challenge (S256) · state / nonce |
@@ -38,6 +41,12 @@ Yazılım geliştirmede kullanılan şifre, token, anahtar ve kimlik türlerini 
 | **SSH** | Ed25519, RSA 3072, RSA 4096: OpenSSH private key + public key satırı |
 | **2FA / kodlar** | TOTP secret (Base32) · otpauth:// URI · 6 ve 8 haneli OTP · 10 adet kurtarma kodu · lisans anahtarı |
 | **Altyapı** | Kubernetes Secret manifesti · kubeadm bootstrap token · Wi-Fi WPA2/WPA3 parolası (63 karakter ve okunaklı misafir parolası) |
+
+## Ulusal kimlik numaraları hakkında
+
+Bu satırdaki değerler formu ve checksum doğrulamasını test etmek içindir. Rastgele üretilir; gerçek bir kişiye ait olup olmadıkları
+kontrol edilmez ve edilemez. Format ve kontrol hanesi doğru olduğu için doğrulamadan geçerler, ama resmi kayıtlarda bir karşılıkları
+yoktur. Gerçek kişilerin kimlik numaralarını test verisi olarak kullanmayın.
 
 ## Çalıştırma
 
@@ -56,4 +65,6 @@ node tests/verify.mjs
 ```
 
 Her üreticiyi çalıştırır; uzunluk, karakter kümesi, zorunlu karakter türleri, çözülmüş bayt sayısı, zaman damgaları, PKCE özeti ve Base32 test vektörlerini kontrol eder.
+Ulusal kimlik numaralarını bağımsız yazılmış doğrulayıcılarla kontrol eder; kontrol hanesi değiştirilmiş değerin reddedildiğini de sınar.
+Tüm metinlerin İngilizce ve Türkçe karşılığı olduğunu doğrular.
 `openssl` ve `ssh-keygen` PATH'teyse PEM anahtarlarını `openssl pkey` ile, OpenSSH anahtarlarını `ssh-keygen -y` ile de doğrular.
